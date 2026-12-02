@@ -33,10 +33,15 @@ export function Ring({
   const reduced = useReducedMotion()
   const radius = (size - stroke) / 2
   const circumference = 2 * Math.PI * radius
-  const pct = goal > 0 ? Math.min(value / goal, 1) : 0
-  const over = goal > 0 && value > goal
+  // Sem saldo para hoje (meta 0 ou negativa): não há porcentagem possível,
+  // e dividir por zero mostrava "Infinity%". Nesse caso o anel fica cheio se
+  // já houve consumo e o centro mostra um traço.
+  const hasGoal = goal > 0
+  const noBudgetConsumed = !hasGoal && value > 0
+  const pct = hasGoal ? Math.min(value / goal, 1) : noBudgetConsumed ? 1 : 0
+  const over = hasGoal && value > goal
   const showExcessLabel = over && !!excessLabel
-  const display = Math.round((value / goal) * 100)
+  const display = hasGoal ? `${Math.round((value / goal) * 100)}%` : '—'
 
   return (
     <motion.figure
@@ -86,7 +91,21 @@ export function Ring({
             fontSize={emphasized ? size * 0.24 : size * 0.2}
             fontWeight={600}
           >
-            {display}%
+            {display}
+          </text>
+        )}
+        {!hasGoal && (
+          <text
+            x="50%"
+            y="66%"
+            textAnchor="middle"
+            dominantBaseline="central"
+            className="tnum font-display"
+            fill="var(--color-accent)"
+            fontSize={size * 0.085}
+            fontWeight={600}
+          >
+            sem saldo hoje
           </text>
         )}
         {over && !excessLabel && (

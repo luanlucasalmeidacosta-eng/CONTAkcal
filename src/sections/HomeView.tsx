@@ -1,5 +1,5 @@
 import { motion } from 'framer-motion'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { PhaseChip } from '@/components/PhaseChip'
 import { Ring } from '@/components/Ring'
 import { FlameProgress } from '@/components/FlameProgress'
@@ -11,13 +11,53 @@ import { EditMealModal } from '@/features/meals/EditMealModal'
 import { useTodayTotals } from '@/lib/firestore/useTodayTotals'
 import { useWeekProgress } from '@/lib/firestore/useWeekProgress'
 import { deriveCarbGoal } from '@/lib/firestore/users'
-import { deleteMeal, subscribeTodayMeals, type MealWithId } from '@/lib/firestore/meals'
+import { deleteMeal, subscribeTodayMeals, sumTotals, type MealWithId } from '@/lib/firestore/meals'
+import { MacroDetailSheet } from '@/features/macros/MacroDetailSheet'
+import { explainGoal, type MacroKey } from '@/lib/nutrition/macroDetail'
 import { subscribeWeighIns, type WeighInWithId } from '@/lib/firestore/weighIns'
 import { PHASE_LABELS } from '@/lib/nutrition/phase'
 import { availableToday } from '@/lib/nutrition/week'
 import { buildPostMealFeedback } from '@/lib/nutrition/feedback'
 import { getGreeting } from '@/lib/nutrition/greeting'
 import { needsMonthlyWeighIn } from '@/lib/nutrition/weighInReminder'
+
+/**
+ * Área tocável de um indicador (abre o detalhamento). Usa div com role="button"
+ * em vez de <button> porque os gráficos têm figure/figcaption dentro.
+ */
+function Tappable({
+  label,
+  onOpen,
+  className = '',
+  children,
+}: {
+  label: string
+  onOpen: () => void
+  className?: string
+  children: ReactNode
+}) {
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault()
+      onOpen()
+    }
+  }
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      onClick={onOpen}
+      onKeyDown={onKeyDown}
+      className={`cursor-pointer transition-colors duration-200 hover:border-accent/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent active:scale-[0.99] ${className}`}
+    >
+      {children}
+      <span aria-hidden="true" className="mt-2 block text-center text-[10px] font-semibold uppercase tracking-[0.14em] text-faint">
+        ver detalhes ›
+      </span>
+    </div>
+  )
+}
 
 function toDate(createdAt: unknown): Date {
   return (createdAt as { toDate?: () => Date })?.toDate?.() ?? new Date()
@@ -26,12 +66,14 @@ function toDate(createdAt: unknown): Date {
 export function HomeView() {
   const { userDoc } = useAuth()
   const todayTotals = useTodayTotals(userDoc?.uid)
-  const { weekInfo, consumedPreviousDays } = useWeekProgress(userDoc?.uid, userDoc?.protocolStartedAt)
+  const { weekInfo, consumedPreviousDays, mealsByDay } = useWeekProgress(userDoc?.uid, userDoc?.protocolStartedAt)
   const [chatOpen, setChatOpen] = useState(false)
   const [weighIns, setWeighIns] = useState<WeighInWithId[]>([])
   const [todayMeals, setTodayMeals] = useState<MealWithId[]>([])
   const [editingMeal, setEditingMeal] = useState<MealWithId | null>(null)
   const [mealError, setMealError] = useState<string | null>(null)
+  const [detailMacro, setDetailMacro] = useState<MacroKey | null>(null)
+  const closeDetail = useCallback(() => setDetailMacro(null), [])
 
   useEffect(() => {
     if (!userDoc?.uid) return
@@ -62,6 +104,27 @@ export function HomeView() {
     weighIns.map((w) => ({ tipo: w.tipo, createdAt: toDate(w.createdAt) })),
     weekInfo.weekStart,
   )
+
+  const previousDays = Array.from({ length: Math.max(weekInfo.dayIndexInWeek - 1, 0) }, (_, i) => ({
+    dayIndex: i + 1,
+    totals: sumTotals(mealsByDay.get(i + 1) ?? []),
+  }))
+  const detailExplanation = detailMacro
+    ? explainGoal({
+        macro: detailMacro,
+        weightKg: userDoc.weightKg,
+        maintenanceCalorieGoal: userDoc.maintenanceCalorieGoal,
+        dailyCalorieGoal: userDoc.dailyCalorieGoal,
+        proteinGoal: userDoc.proteinGoal,
+        fatGoal: userDoc.fatGoal,
+        phase: userDoc.phaseState?.phase,
+        adjustmentKcal: userDoc.phaseState?.adjustmentKcal,
+        recompIntent: userDoc.phaseState?.recompIntent,
+        dayIndexInWeek: weekInfo.dayIndexInWeek,
+        daysRemainingInWeek: daysRemainingInWeek,
+        previousDays,
+      })
+    : null
 
   async function handleRemoveMeal(mealId: string) {
     if (!userDoc) return
@@ -105,13 +168,23 @@ export function HomeView() {
 
       <div className="mt-10 grid gap-10 lg:mt-14 lg:grid-cols-[1fr_320px] lg:items-start lg:gap-12">
         <div className="flex flex-col items-center">
-          <DrumstickProgress
-            value={todayTotals.protein}
-            goal={userDoc.proteinGoal ?? 0}
-            label="Proteína"
-            sub={`${Math.round(todayTotals.protein)}g de ${userDoc.proteinGoal ?? 0}g`}
-          />
-          <div className="mt-8 w-full rounded-2xl border border-line bg-surface px-5 py-5 lg:mt-10">
+          <Tappable
+            label="Ver detalhes de proteína"
+            onOpen={() => setDetailMacro('protein')}
+            className="rounded-2xl border border-transparent px-4 py-2"
+          >
+            <DrumstickProgress
+              value={todayTotals.protein}
+              goal={userDoc.proteinGoal ?? 0}
+              label="Proteína"
+              sub={`${Math.round(todayTotals.protein)}g de ${userDoc.proteinGoal ?? 0}g`}
+            />
+          </Tappable>
+          <Tappable
+            label="Ver detalhes de calorias"
+            onOpen={() => setDetailMacro('kcal')}
+            className="mt-8 w-full rounded-2xl border border-line bg-surface px-5 py-5 lg:mt-10"
+          >
             <div className="flex justify-center">
               <FlameProgress
                 value={todayTotals.kcal}
@@ -123,9 +196,13 @@ export function HomeView() {
             <p className="tnum mt-3 text-center text-xs text-faint">
               Restam <span className="font-semibold text-accent">{Math.round(remainingToday).toLocaleString('pt-BR')} kcal</span> disponíveis para hoje
             </p>
-          </div>
+          </Tappable>
           <div className="mt-6 grid w-full grid-cols-2 gap-6">
-            <div className="rounded-2xl border border-line bg-surface px-3 py-4">
+            <Tappable
+              label="Ver detalhes de carboidrato"
+              onOpen={() => setDetailMacro('carbs')}
+              className="rounded-2xl border border-line bg-surface px-3 py-4"
+            >
               <Ring
                 animateKey={3}
                 value={todayTotals.carbs}
@@ -135,8 +212,12 @@ export function HomeView() {
                 size={96}
                 stroke={8}
               />
-            </div>
-            <div className="rounded-2xl border border-line bg-surface px-3 py-4">
+            </Tappable>
+            <Tappable
+              label="Ver detalhes de gordura"
+              onOpen={() => setDetailMacro('fat')}
+              className="rounded-2xl border border-line bg-surface px-3 py-4"
+            >
               <Ring
                 animateKey={4}
                 value={todayTotals.fat}
@@ -147,7 +228,7 @@ export function HomeView() {
                 stroke={8}
                 excessLabel="Quantidade de gordura excedida"
               />
-            </div>
+            </Tappable>
           </div>
         </div>
 
@@ -218,6 +299,14 @@ export function HomeView() {
             caloriesRemaining: availableCalories - todayTotals.kcal,
           })
         }
+      />
+
+      <MacroDetailSheet
+        macro={detailMacro}
+        onClose={closeDetail}
+        meals={todayMeals}
+        consumed={detailMacro ? todayTotals[detailMacro] : 0}
+        explanation={detailExplanation}
       />
 
       {editingMeal && (
